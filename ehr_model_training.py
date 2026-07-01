@@ -3,7 +3,8 @@ EHR Model Training Pipeline
 
 Advanced machine learning pipeline for training and evaluating models
 on Electronic Health Record (EHR) data with comprehensive validation
-and hyperparameter optimization.
+and hyperparameter optimization. Automatically detects categorical and
+numerical columns.
 """
 
 import pandas as pd
@@ -49,6 +50,36 @@ class EHRModelTrainer:
         self.encoder = OneHotEncoder(sparse_output=False, handle_unknown='ignore', drop='first')
         self.feature_names = []
         self.training_history = {}
+        
+    def auto_detect_columns(self, df, exclude_cols=None):
+        """
+        Automatically detect categorical and numerical columns.
+        
+        Args:
+            df (pd.DataFrame): Input dataframe
+            exclude_cols (list): Column names to exclude from analysis
+            
+        Returns:
+            tuple: (categorical_cols, numerical_cols)
+        """
+        if exclude_cols is None:
+            exclude_cols = []
+        
+        categorical_cols = []
+        numerical_cols = []
+        
+        for col in df.columns:
+            if col in exclude_cols:
+                continue
+            
+            # Check if column is numerical
+            if df[col].dtype in ['int64', 'int32', 'float64', 'float32']:
+                numerical_cols.append(col)
+            else:
+                # Treat as categorical (object, string, bool, etc.)
+                categorical_cols.append(col)
+        
+        return categorical_cols, numerical_cols
         
     def prepare_data(self, X, y, categorical_cols, test_size=0.2, val_size=0.1):
         """
@@ -235,8 +266,11 @@ class EHRModelTrainer:
         ]
         
         for model_name, train_func in models_config:
-            model = train_func(X_train, y_train, X_val, y_val)
-            self.models[model_name] = model
+            try:
+                model = train_func(X_train, y_train, X_val, y_val)
+                self.models[model_name] = model
+            except Exception as e:
+                print(f"Error training {model_name}: {str(e)}")
     
     def evaluate_model(self, model, X_test, y_test, model_name):
         """Evaluate a single model on test data."""
@@ -365,28 +399,68 @@ def create_sample_ehr_data(n_samples=2000):
     return df
 
 
-def main():
-    """Main execution function."""
+def main(dataset_path=None, target_column='readmission', exclude_cols=None):
+    """
+    Main execution function.
+    
+    Args:
+        dataset_path (str): Path to CSV file. If None, uses sample data.
+        target_column (str): Name of target column
+        exclude_cols (list): Column names to exclude from features
+    """
     print("\n" + "="*70)
     print("EHR MODEL TRAINING PIPELINE")
     print("="*70)
     
+    if exclude_cols is None:
+        exclude_cols = []
+    
     # Step 1: Load data
     print("\n[Step 1] Loading EHR Data...")
-    df = create_sample_ehr_data(n_samples=2000)
+    if dataset_path:
+        try:
+            df = pd.read_csv(dataset_path)
+            print(f"Loaded dataset from: {dataset_path}")
+        except FileNotFoundError:
+            print(f"File not found: {dataset_path}")
+            print("Using sample data instead...")
+            df = create_sample_ehr_data(n_samples=2000)
+    else:
+        print("Using sample EHR data...")
+        df = create_sample_ehr_data(n_samples=2000)
+    
     print(f"Dataset shape: {df.shape}")
+    print(f"\nColumn names and types:")
+    print(df.dtypes)
     print(f"\nFirst few rows:")
     print(df.head())
     
     # Step 2: Prepare data
     print("\n[Step 2] Preparing Data...")
-    categorical_cols = ['gender', 'diagnosis', 'medication', 'lab_result', 'treatment_outcome']
-    numerical_cols = ['age', 'bp_systolic', 'bp_diastolic', 'cholesterol']
+    
+    # Add target column to exclude list
+    exclude_list = exclude_cols + [target_column]
     
     trainer = EHRModelTrainer(random_state=42)
     
+    # Auto-detect categorical and numerical columns
+    categorical_cols, numerical_cols = trainer.auto_detect_columns(df, exclude_list)
+    
+    print(f"\nAuto-detected categorical columns: {categorical_cols}")
+    print(f"Auto-detected numerical columns: {numerical_cols}")
+    
     X = df[categorical_cols + numerical_cols]
-    y = df['readmission']
+    y = df[target_column]
+    
+    # Check if target is binary
+    if len(y.unique()) != 2:
+        print(f"\nWarning: Target column has {len(y.unique())} classes. This is a multi-class problem.")
+        print("Converting to binary (using first two classes)...")
+        # Keep only the first two classes
+        mask = y.isin(y.unique()[:2])
+        X = X[mask]
+        y = y[mask]
+        y = (y == y.unique()[1]).astype(int)
     
     data_splits = trainer.prepare_data(X, y, categorical_cols)
     
@@ -423,4 +497,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Example usage:
+    # For sample data:
+    # python ehr_model_training.py
+    
+    # For your own dataset:
+    # main(dataset_path='your_dataset.csv', target_column='readmission')
+    
+    # Or uncomment the line below and specify your file:
+    main(dataset_path='your_dataset.csv', target_column='readmission')
